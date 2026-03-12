@@ -25,26 +25,39 @@
 ### 修复后
 ![after](./images/after.png)
 
-## 技术实现原理 (v3.1.0+)
+## ⚙️ 运行机制 (Workflow)
 
-脚本采用了 **Shadow DOM 深度适配方案**，通过动态引擎注入与智能验证机制，彻底解决了 Web 组件环境下的数学公式渲染难题。
+脚本的执行流程被设计为高度防御性和非阻塞式的，具体步骤如下：
 
-### 1. 引擎检测与动态注入
-脚本具备自适应渲染能力，会按优先级自动匹配最适合 Shadow DOM 环境的引擎：
-- **KaTeX/MathJax v3**：首选网页自带引擎，具备极高的渲染速度和完美的 Shadow DOM 兼容性。
-- **自动注入**：若页面未预装 MathJax v3/KaTeX，脚本将**自动注入**经过优化的 MathJax v3，并开启 Shadow DOM 渲染支持。
-- **排除不兼容项**：主动忽略不兼容 Shadow DOM 的 MathJax v2，避免产生渲染死锁或空白。
+1. **轮询监听 (Polling Observer)**
+脚本加载后，不会粗暴地一次性执行，而是设定定时器（默认 800ms），持续监听页面上 `<doubao-ai-csui>` 宿主元素的变化，捕捉动态生成的对话内容。
+2. **引擎侦测与注入 (Engine Detection & Injection)**
+* **侦测**：优先寻找全局对象 `window.katex` 或 `window.MathJax.typesetPromise`（v3 版本）。
+* **等待**：如果未找到，脚本会主动休眠 800ms，给宿主网站自带的异步脚本一点加载时间，避免抢跑。
+* **注入**：如果仍无可用引擎，脚本会尝试安全加载外部的 MathJax v3。
 
-### 2. 智能 LaTeX 清理与识别
-针对豆包插件可能产生的各种 LaTeX 变体，脚本实现了复杂的清理逻辑：
-- **冗余包裹清理**：自动剔除误加的普通括号 `(...)` 或重复的 `\(...\)` 标识。
-- **智能环境识别**：通过正则自动识别 `align`、`equation`、`matrix` 等 LaTeX 环境，并自动切换为**块级（Display）**或**行内（Inline）**渲染模式。
 
-### 3. Shadow DOM 穿透与监控
-- **深层定位**：利用 `shadowRoot` 属性穿透 `doubao-ai-csui` 组件的隔离层，直接操作影子树内部的公式节点。
-- **高频轮询**：采用 800ms 轮询机制，确保在用户划词弹窗出现的瞬间即可捕获并开始渲染。
+3. **Shadow DOM 穿透与节点筛选 (DOM Traversal)**
+获取目标宿主元素的 `shadowRoot`，提取所有带有 `.math-inline` 类名且未被打上 `data-doubao-math-rendered` 标记的原始节点。
+4. **预处理与清洗 (Sanitization)**
+剥离多余的普通括号，并利用正则表达式智能判断该公式是行内公式（Inline）还是块级公式（Display），重新用标准的 `\(` 或 `\[` 进行包裹。
+5. **隔离渲染与标记 (Isolated Rendering)**
+* **若使用 KaTeX**：动态将 KaTeX 的 CSS 注入到 Shadow DOM 中以保证样式生效。强制设置 `output: 'html'` 进行渲染，并将结果替换回原节点。
+* **若使用 MathJax**：直接将节点数组交由 MathJax v3 的 `typesetPromise` 在 Shadow 树中进行批量渲染。
+渲染成功后，为节点打上完成标记，避免重复计算。
 
-### 4. 稳健的渲染管线
-- **异步调度**：利用 `typesetPromise` 进行非阻塞渲染，确保不影响浏览器交互。
-- **延迟验证 (Verification)**：渲染完成后会等待 600ms 进行二次检查，确认 `mjx-container` 或 `.katex` 节点已实际生成，才会标记为“渲染成功”。
-- **自动重试 (Retry)**：若检测到标记后的元素实际渲染结果丢失（常见于 DOM 重新挂载），脚本会自动清除状态并触发下一轮重试，实现最终一致性。
+
+
+---
+
+## 🔬 技术原理 (Technical Details)
+
+### 1. 为什么传统的 MathJax v2 会失效？
+
+传统的 MathJax v2 在渲染时，习惯于在 `document.head` 集中注入样式，并在整个 `document.body` 中搜索节点。但 **Shadow DOM 具有天然的封装性（Encapsulation）**，外部的 CSS 无法影响 Shadow 树内部，外部的 JS 默认也无法轻易 querySelector 到内部的节点。
+**解决方案**：本脚本强制废弃 v2，转而使用自带 Shadow DOM 支持的 MathJax v3，或者采用生成内联 DOM 结构的 KaTeX。
+
+### 2. MathML 重影现象的根源
+
+KaTeX 的默认配置 `output: 'htmlAndMathml'` 出于无障碍（a11y）考虑，会同时生成用于视觉呈现的 HTML 和用于屏幕阅读器的 MathML。正常情况下，KaTeX 的 CSS 会将 MathML 模块隐藏（`display: none`）。但在 Shadow DOM 中，如果遗漏了 CSS 注入，这段包含着“原始公式字符串”的 MathML 就会暴露出来，导致视觉上出现原公式和渲染公式并存的“重影”。
+**解决方案**：将配置强制改为 `output: 'html'`，从根源上剔除 MathML 节点，并动态向 Shadow Root 注入样式表。

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Doubao Math Renderer Pro (Shadow DOM Optimized)
-// @namespace    https://doubao.com
-// @version      3.1.0
-// @description  Fix: MathJax v2 Shadow DOM incompatibility. Force use Shadow DOM compatible engines.
+// @namespace    https://qinggo.github.io
+// @version      1.2.0
+// @description  修复豆包插件生成的数学公式的渲染问题。
 // @author       You
 // @match        *://*/*
 // @grant        none
@@ -22,6 +22,7 @@
     const POLLING_INTERVAL = 800;
     const RENDER_WAIT_TIME = 600;
     const MATHJAX_CDN = 'https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js';
+    const KATEX_CSS = 'https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css';
 
     // --- State ---
     let isProcessing = false;
@@ -31,29 +32,21 @@
     };
 
     // --- Engine Detection & Injection ---
-    /**
-     * 只保留支持Shadow DOM的渲染引擎：MathJax v3、KaTeX
-     * 直接忽略不兼容Shadow DOM的MathJax v2
-     */
     const detectCompatibleEngine = () => {
-        // 优先检测KaTeX（自包含渲染，Shadow DOM完美兼容）
         if (window.katex && typeof window.katex.render === 'function') {
             return 'katex';
         }
-        // 再检测MathJax v3（原生支持Shadow DOM）
         if (window.MathJax && typeof window.MathJax.typesetPromise === 'function') {
             return 'mathjax-v3';
         }
-        // MathJax v2 直接忽略，不兼容Shadow DOM，不做返回
         return null;
     };
 
-    /**
-     * 注入兼容Shadow DOM的MathJax v3
+/**
+     * 注入兼容Shadow DOM的MathJax v3 (增强防CSP拦截版)
      */
     const injectMathJaxV3 = () => {
         return new Promise((resolve, reject) => {
-            // 已经在注入中，等待完成
             if (document.querySelector(`script[src="${MATHJAX_CDN}"]`)) {
                 const checkReady = setInterval(() => {
                     if (window.MathJax && window.MathJax.typesetPromise) {
@@ -64,46 +57,47 @@
                 return;
             }
 
-            console.log('[Doubao Math] No Shadow DOM compatible engine found. Injecting MathJax v3...');
+            console.log('[Doubao Math] No engine found. Preparing to inject MathJax v3...');
             engineStatus.detected = 'injecting';
 
-            // 预配置MathJax v3，优化Shadow DOM渲染
             window.MathJax = {
+                // ... (原有的 MathJax 配置保持不变)
                 tex: {
                     inlineMath: [['\\(', '\\)']],
                     displayMath: [['\\[', '\\]']],
                     processEscapes: true,
                     processEnvironments: true,
-                    autoload: {
-                        color: [],
-                        vbox: ['color']
-                    }
+                    autoload: { color: [], vbox: ['color'] }
                 },
                 options: {
                     skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre'],
                     ignoreHtmlClass: 'tex2jax_ignore',
                     processHtmlClass: 'tex2jax_process',
-                    // 开启Shadow DOM支持
                     enableEnrichment: false,
-                    renderActions: {
-                        addMenu: []
-                    }
+                    renderActions: { addMenu: [] }
                 },
                 startup: {
-                    typeset: false, // 初始加载不渲染全页面，只渲染我们指定的元素
-                    pageReady: () => {
-                        console.log('[Doubao Math] MathJax v3 initialized for Shadow DOM.');
-                    }
+                    typeset: false,
+                    pageReady: () => console.log('[Doubao Math] MathJax v3 initialized for Shadow DOM.')
                 }
             };
 
             const script = document.createElement('script');
             script.src = MATHJAX_CDN;
             script.async = true;
+
+            const secureScript = document.querySelector('script[nonce]');
+            if (secureScript) {
+                const nonceValue = secureScript.nonce || secureScript.getAttribute('nonce');
+                if (nonceValue) {
+                    script.setAttribute('nonce', nonceValue);
+                    console.log('[Doubao Math] CSP Nonce attached.');
+                }
+            }
+
             script.onload = () => {
-                // 等待MathJax完全初始化完成
                 const checkReady = setInterval(() => {
-                    if (window.MathJax.typesetPromise) {
+                    if (window.MathJax && window.MathJax.typesetPromise) {
                         clearInterval(checkReady);
                         engineStatus.detected = 'mathjax-v3';
                         engineStatus.initialized = true;
@@ -111,18 +105,26 @@
                     }
                 }, 100);
             };
+
             script.onerror = () => {
-                console.error('[Doubao Math] Failed to inject MathJax v3.');
+                console.error('[Doubao Math] Failed to inject MathJax v3. CSP might still be blocking it.');
                 engineStatus.detected = 'failed';
                 reject();
             };
-            document.head.appendChild(script);
+
+            // 给原生环境一点加载时间，避免抢跑
+            setTimeout(() => {
+                // 再次确认是否在等待期间原生引擎已经加载好了
+                if (window.katex || (window.MathJax && window.MathJax.typesetPromise)) {
+                    console.log('[Doubao Math] Native engine loaded during wait time, aborting injection.');
+                    resolve();
+                } else {
+                    document.head.appendChild(script);
+                }
+            }, 800);
         });
     };
 
-    /**
-     * 确保获取到兼容Shadow DOM的渲染引擎
-     */
     const ensureCompatibleEngine = async () => {
         let engine = detectCompatibleEngine();
         if (engine) {
@@ -130,7 +132,6 @@
             engineStatus.initialized = true;
             return engine;
         }
-        // 注入中，等待完成
         if (engineStatus.detected === 'injecting') {
             return new Promise(resolve => {
                 const check = setInterval(() => {
@@ -143,7 +144,6 @@
         }
         if (engineStatus.detected === 'failed') return null;
 
-        // 无兼容引擎，注入MathJax v3
         try {
             await injectMathJaxV3();
             return engineStatus.detected;
@@ -153,36 +153,25 @@
     };
 
     // --- Core Rendering Logic ---
-    /**
-     * 检查元素是否已成功渲染，兼容所有支持的引擎
-     */
     const isElementRendered = (el) => {
-        if (el.querySelector('.katex')) return true; // KaTeX
-        if (el.querySelector('mjx-container') || el.querySelector('mjx-math')) return true; // MathJax v3
+        if (el.querySelector('.katex')) return true;
+        if (el.querySelector('mjx-container') || el.querySelector('mjx-math')) return true;
         return false;
     };
 
-    /**
-     * 智能判断是行内公式还是块级公式
-     */
     const isDisplayMath = (latex) => {
         const displayEnvRegex = /^\s*\\begin\{(align|equation|gather|alignat|multline|split|cases|array)/i;
         return displayEnvRegex.test(latex);
     };
 
-    /**
-     * 清理公式内容，去除冗余括号、多余包裹
-     */
     const cleanLatexContent = (content) => {
         let latex = content.trim();
-        // 清理豆包误加的普通括号包裹
         if (latex.startsWith('(') && latex.endsWith(')') && !latex.startsWith('\\(')) {
             const inner = latex.slice(1, -1).trim();
             if (inner.includes('\\') || inner.includes('_') || inner.includes('^')) {
                 return inner;
             }
         }
-        // 清理已有的重复分隔符
         if (latex.startsWith('\\(') && latex.endsWith('\\)')) {
             return latex.slice(2, -2).trim();
         }
@@ -192,25 +181,34 @@
         return latex;
     };
 
-    /**
-     * 基于引擎执行渲染
-     */
     const renderWithEngine = async (engine, elements, shadowRoot) => {
         if (engine === 'mathjax-v3') {
-            // MathJax v3 原生支持传入ShadowRoot或元素数组
             await window.MathJax.typesetPromise(elements);
         } else if (engine === 'katex') {
-            // KaTeX 逐个渲染，自包含SVG完美兼容Shadow DOM
+            // [修复] 动态将 KaTeX CSS 注入到 Shadow DOM 中，防止样式错乱
+            if (!shadowRoot.querySelector('#doubao-katex-css')) {
+                const existingLink = document.querySelector('link[href*="katex"]');
+                const link = document.createElement('link');
+                link.id = 'doubao-katex-css';
+                link.rel = 'stylesheet';
+                link.href = existingLink ? existingLink.href : KATEX_CSS;
+                shadowRoot.appendChild(link);
+            }
+
             elements.forEach(el => {
                 const latex = cleanLatexContent(el.textContent?.trim() || '');
                 const displayMode = isDisplayMath(latex);
                 try {
-                    el.innerHTML = ''; // 清空原有内容
-                    window.katex.render(latex, el, {
+                    // 创建独立容器，避免和 React 之类的水合更新冲突
+                    const container = document.createElement('span');
+                    window.katex.render(latex, container, {
                         throwOnError: false,
                         displayMode: displayMode,
-                        output: 'htmlAndMathml' // 兼顾渲染和无障碍
+                        output: 'html' // [修复] 强制只输出 HTML，彻底避免 MathML 导致的“原公式暴露”现象
                     });
+
+                    el.innerHTML = ''; // 清空原有内容
+                    el.appendChild(container); // 插入渲染好的节点
                     el.setAttribute(SELECTORS.renderedMarker, 'true');
                 } catch (e) {
                     console.error('[Doubao Math] KaTeX render error:', e);
@@ -223,12 +221,10 @@
     const processFormulas = async () => {
         if (isProcessing) return;
 
-        // 定位豆包Shadow DOM容器
         const hostElement = document.querySelector(SELECTORS.host);
         if (!hostElement || !hostElement.shadowRoot) return;
         const shadowRoot = hostElement.shadowRoot;
 
-        // 筛选需要处理的公式元素
         const allMathEls = shadowRoot.querySelectorAll(SELECTORS.math);
         const elementsToProcess = [];
 
@@ -239,7 +235,6 @@
             if (!hasMarker && !rendered) {
                 elementsToProcess.push(el);
             } else if (hasMarker && !rendered) {
-                // 标记了但没渲染成功，重置重试
                 el.removeAttribute(SELECTORS.renderedMarker);
                 el.textContent = el.textContent;
                 elementsToProcess.push(el);
@@ -248,7 +243,6 @@
 
         if (elementsToProcess.length === 0) return;
 
-        // 确保有可用的兼容引擎
         const engine = await ensureCompatibleEngine();
         if (!engine) {
             console.warn('[Doubao Math] No compatible math rendering engine available.');
@@ -256,18 +250,15 @@
         }
 
         isProcessing = true;
-        console.log(`[Doubao Math] Processing ${elementsToProcess.length} formulas with ${engine}.`);
 
         try {
             const elementsToRender = [];
-            // 非KaTeX引擎，先处理公式包裹
             if (engine !== 'katex') {
                 elementsToProcess.forEach(el => {
                     const rawContent = el.textContent?.trim();
                     if (!rawContent) return;
 
                     const latex = cleanLatexContent(rawContent);
-                    // 智能选择分隔符
                     if (isDisplayMath(latex)) {
                         el.innerHTML = `\\[${latex}\\]`;
                     } else {
@@ -282,17 +273,13 @@
             if (elementsToRender.length > 0) {
                 await renderWithEngine(engine, elementsToRender, shadowRoot);
 
-                // 渲染完成后验证并标记（KaTeX已同步标记，无需等待）
                 if (engine !== 'katex') {
                     setTimeout(() => {
-                        let successCount = 0;
                         elementsToRender.forEach(el => {
                             if (isElementRendered(el)) {
                                 el.setAttribute(SELECTORS.renderedMarker, 'true');
-                                successCount++;
                             }
                         });
-                        console.log(`[Doubao Math] Successfully rendered ${successCount}/${elementsToRender.length} formulas.`);
                         isProcessing = false;
                     }, RENDER_WAIT_TIME);
                 } else {
@@ -310,10 +297,8 @@
 
     // --- Initialization ---
     const init = () => {
-        console.log('[Doubao Math] Shadow DOM Optimized v3.1.0 loaded.');
-        // 启动轮询
+        console.log('[Doubao Math] Shadow DOM Optimized v3.2.0 loaded.');
         setInterval(processFormulas, POLLING_INTERVAL);
-        // 初始执行
         setTimeout(processFormulas, 1500);
         setTimeout(processFormulas, 3000);
     };
