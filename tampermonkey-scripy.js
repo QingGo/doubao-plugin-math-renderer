@@ -23,6 +23,7 @@
     const RENDER_WAIT_TIME = 600;
     const MATHJAX_CDN = 'https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js';
     const KATEX_CSS = 'https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css';
+    const CUSTOM_MATHJAX_NAME = 'CustomMathJax';
 
     // --- State ---
     let isProcessing = false;
@@ -32,24 +33,36 @@
     };
 
     // --- Engine Detection & Injection ---
+    /**
+     * 只保留支持Shadow DOM的渲染引擎：MathJax v3、KaTeX
+     * 直接忽略不兼容Shadow DOM的MathJax v2
+     */
     const detectCompatibleEngine = () => {
+        // 优先检测KaTeX（自包含渲染，Shadow DOM完美兼容）
         if (window.katex && typeof window.katex.render === 'function') {
             return 'katex';
         }
+        // 检测自定义命名的 MathJax v3
+        if (window[CUSTOM_MATHJAX_NAME] && typeof window[CUSTOM_MATHJAX_NAME].typesetPromise === 'function') {
+            return 'mathjax-v3';
+        }
+        // 再检测全局 MathJax v3 (如果已经存在)
         if (window.MathJax && typeof window.MathJax.typesetPromise === 'function') {
             return 'mathjax-v3';
         }
         return null;
     };
 
-/**
-     * 注入兼容Shadow DOM的MathJax v3 (增强防CSP拦截版)
+    /**
+     * 注入兼容Shadow DOM的MathJax v3，使用自定义对象名防止冲突 (增强防CSP拦截版)
      */
     const injectMathJaxV3 = () => {
         return new Promise((resolve, reject) => {
+            // 已经在注入中，等待完成
             if (document.querySelector(`script[src="${MATHJAX_CDN}"]`)) {
                 const checkReady = setInterval(() => {
-                    if (window.MathJax && window.MathJax.typesetPromise) {
+                    const mj = window[CUSTOM_MATHJAX_NAME] || window.MathJax;
+                    if (mj && mj.typesetPromise) {
                         clearInterval(checkReady);
                         resolve();
                     }
@@ -57,11 +70,23 @@
                 return;
             }
 
-            console.log('[Doubao Math] No engine found. Preparing to inject MathJax v3...');
+            console.log(`[Doubao Math] No compatible engine found. Injecting MathJax v3 as ${CUSTOM_MATHJAX_NAME}...`);
             engineStatus.detected = 'injecting';
 
+            // 预配置自定义命名的 MathJax v3
             window.MathJax = {
-                // ... (原有的 MathJax 配置保持不变)
+                loader: {
+                    source: { 'core': MATHJAX_CDN }
+                },
+                startup: {
+                    typeset: false,
+                    ready: () => {
+                        // 将 MathJax 挂载到自定义名称
+                        window[CUSTOM_MATHJAX_NAME] = window.MathJax;
+                        console.log(`[Doubao Math] ${CUSTOM_MATHJAX_NAME} initialized for Shadow DOM.`);
+                        window[CUSTOM_MATHJAX_NAME].startup.defaultReady();
+                    }
+                },
                 tex: {
                     inlineMath: [['\\(', '\\)']],
                     displayMath: [['\\[', '\\]']],
@@ -75,16 +100,13 @@
                     processHtmlClass: 'tex2jax_process',
                     enableEnrichment: false,
                     renderActions: { addMenu: [] }
-                },
-                startup: {
-                    typeset: false,
-                    pageReady: () => console.log('[Doubao Math] MathJax v3 initialized for Shadow DOM.')
                 }
             };
 
             const script = document.createElement('script');
             script.src = MATHJAX_CDN;
             script.async = true;
+            script.id = 'doubao-mathjax-script';
 
             const secureScript = document.querySelector('script[nonce]');
             if (secureScript) {
@@ -97,7 +119,8 @@
 
             script.onload = () => {
                 const checkReady = setInterval(() => {
-                    if (window.MathJax && window.MathJax.typesetPromise) {
+                    const mj = window[CUSTOM_MATHJAX_NAME];
+                    if (mj && mj.typesetPromise) {
                         clearInterval(checkReady);
                         engineStatus.detected = 'mathjax-v3';
                         engineStatus.initialized = true;
@@ -107,15 +130,14 @@
             };
 
             script.onerror = () => {
-                console.error('[Doubao Math] Failed to inject MathJax v3. CSP might still be blocking it.');
+                console.error('[Doubao Math] Failed to inject MathJax v3.');
                 engineStatus.detected = 'failed';
                 reject();
             };
 
             // 给原生环境一点加载时间，避免抢跑
             setTimeout(() => {
-                // 再次确认是否在等待期间原生引擎已经加载好了
-                if (window.katex || (window.MathJax && window.MathJax.typesetPromise)) {
+                if (window.katex || window[CUSTOM_MATHJAX_NAME] || (window.MathJax && window.MathJax.typesetPromise)) {
                     console.log('[Doubao Math] Native engine loaded during wait time, aborting injection.');
                     resolve();
                 } else {
@@ -183,7 +205,8 @@
 
     const renderWithEngine = async (engine, elements, shadowRoot) => {
         if (engine === 'mathjax-v3') {
-            await window.MathJax.typesetPromise(elements);
+            const mj = window[CUSTOM_MATHJAX_NAME] || window.MathJax;
+            await mj.typesetPromise(elements);
         } else if (engine === 'katex') {
             // [修复] 动态将 KaTeX CSS 注入到 Shadow DOM 中，防止样式错乱
             if (!shadowRoot.querySelector('#doubao-katex-css')) {

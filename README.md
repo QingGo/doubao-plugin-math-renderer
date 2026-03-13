@@ -34,7 +34,7 @@
 2. **引擎侦测与注入 (Engine Detection & Injection)**
 * **侦测**：优先寻找全局对象 `window.katex` 或 `window.MathJax.typesetPromise`（v3 版本）。
 * **等待**：如果未找到，脚本会主动休眠 800ms，给宿主网站自带的异步脚本一点加载时间，避免抢跑。
-* **注入**：如果仍无可用引擎，脚本会尝试安全加载外部的 MathJax v3。
+* **注入**：如果仍无可用引擎，脚本会尝试安全加载外部的 MathJax v3。为了防止与宿主网站原有的 MathJax (如旧版 v2) 产生全局变量冲突，脚本会通过 `CustomMathJax` 对象进行隔离注入和调用。
 
 
 3. **Shadow DOM 穿透与节点筛选 (DOM Traversal)**
